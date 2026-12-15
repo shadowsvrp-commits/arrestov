@@ -2,7 +2,7 @@
 
 Программа для Windows, в которой открывается сайт семьи Arrestov ([arrestov.vercel.app](https://arrestov.vercel.app)): своё окно, значок на рабочем столе, вход не слетает.
 
-**[Скачать Arrestov-Setup.exe](https://github.com/shadowsvrp-commits/arrestov-launcher/releases/latest/download/Arrestov-Setup.exe)**
+**[Скачать Arrestov-Setup.exe](https://github.com/shadowsvrp-commits/arrestov/releases/latest/download/Arrestov-Setup.exe)**
 
 Установщик не подписан сертификатом, поэтому Windows при первом запуске покажет «Windows защитила ваш компьютер». Нажмите «Подробнее» → «Выполнить в любом случае».
 
