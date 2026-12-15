@@ -1,0 +1,36 @@
+# Сборка установщика для Windows и выкладка в Releases.
+# Запускается сама при каждом изменении в main, а также вручную:
+# вкладка Actions → «Сборка лаунчера» → Run workflow.
+# Тег релиза — launcher-v<версия из package.json>. Ссылка для скачивания постоянная:
+# https://github.com/<владелец>/<репозиторий>/releases/latest/download/Arrestov-Setup.exe
+name: Сборка лаунчера
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx electron-builder --win nsis --x64 --publish never
+      - name: Версия
+        id: ver
+        shell: pwsh
+        run: '"tag=launcher-v$((Get-Content package.json -Raw | ConvertFrom-Json).version)" >> $env:GITHUB_OUTPUT'
+      - name: Выложить в Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Лаунчер Arrestov ${{ steps.ver.outputs.tag }}
+          files: dist/Arrestov-Setup.exe
