@@ -13,6 +13,7 @@ const ROOT = path.join(__dirname, '..');
 const UI_FILE = path.join(ROOT, 'ui', 'index.html');
 const UI_URL = pathToFileURL(UI_FILE).href;
 const PARTITION = 'persist:arrestov';
+const UPDATE_EVERY = 2 * 3600_000; // как часто проверять обновления, пока лаунчер открыт
 
 // ───────── Настройки ─────────
 
@@ -115,6 +116,7 @@ function sendState() {
     version: app.getVersion(),
     platform: process.platform,
     fullscreen: htmlFullscreen,
+    update,
   });
 }
 
@@ -258,6 +260,13 @@ function zoom(dir) {
   saveSettings();
 }
 
+function saveWindowState() {
+  if (!win || win.isDestroyed()) return;
+  settings.maximized = win.isMaximized();
+  if (!win.isMaximized() && !win.isFullScreen()) settings.bounds = win.getBounds();
+  saveSettings();
+}
+
 function createWindow() {
   const b = settings.bounds ?? {};
   win = new BrowserWindow({
@@ -297,17 +306,128 @@ function createWindow() {
     win.show();
     layout();
   });
-  win.on('close', () => {
-    settings.maximized = win.isMaximized();
-    if (!win.isMaximized() && !win.isFullScreen()) settings.bounds = win.getBounds();
-    saveSettings();
-  });
+  win.on('close', saveWindowState);
   win.on('closed', () => {
     win = null;
     site = null;
   });
 
   loadSite();
+}
+
+// ───────── Обновления ─────────
+// Новая версия выкладывается в GitHub Releases (latest.yml + Arrestov-Setup.exe).
+// Лаунчер сам её находит, скачивает в фоне и ставит: по кнопке «Перезапустить» или сам при закрытии.
+
+/** @type {{ state: 'idle' | 'checking' | 'downloading' | 'ready' | 'updated', version?: string, percent?: number }} */
+let update = { state: 'idle' };
+let updater = null;
+let updateTimer = null;
+let manualCheck = false;
+
+function setUpdate(next) {
+  update = next;
+  sendState();
+}
+
+/** Адрес для проверки без сборки: ARRESTOV_UPDATE_URL=http://localhost:8080 npm start (только для тестов). */
+const DEV_UPDATE_URL = app.isPackaged ? null : process.env.ARRESTOV_UPDATE_URL || null;
+
+function setupUpdates() {
+  // Ставить обновления умеет только установленная программа (NSIS на Windows).
+  if (!(app.isPackaged && process.platform === 'win32') && !DEV_UPDATE_URL) return;
+  try {
+    ({ autoUpdater: updater } = require('electron-updater'));
+  } catch {
+    return;
+  }
+  if (DEV_UPDATE_URL) {
+    // Без сборки нет app-update.yml — пишем его сами в папку данных.
+    const devConfig = path.join(app.getPath('userData'), 'dev-app-update.yml');
+    fs.writeFileSync(devConfig, `provider: generic\nurl: ${DEV_UPDATE_URL}\nupdaterCacheDirName: arrestov-launcher-updater-dev\n`);
+    updater.forceDevUpdateConfig = true;
+    updater.updateConfigPath = devConfig;
+  }
+  // В тестовом режиме пишем журнал в консоль, в установленной программе — молчим.
+  updater.logger = DEV_UPDATE_URL ? console : null;
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true;
+  updater.allowPrerelease = false;
+  updater.allowDowngrade = false;
+  // Имя файла не меняется от версии к версии, поэтому качаем установщик целиком (около 100 МБ, один раз).
+  updater.disableDifferentialDownload = true;
+
+  updater.on('checking-for-update', () => {
+    if (update.state === 'idle') setUpdate({ state: 'checking' });
+  });
+  updater.on('update-not-available', () => {
+    if (update.state === 'checking') setUpdate({ state: 'idle' });
+    if (manualCheck) notify('У вас последняя версия', `Arrestov ${app.getVersion()}`);
+    manualCheck = false;
+  });
+  updater.on('update-available', (info) => {
+    manualCheck = false;
+    setUpdate({ state: 'downloading', version: info.version, percent: 0 });
+  });
+  updater.on('download-progress', (p) => {
+    const percent = Math.max(0, Math.min(100, Math.round(p.percent || 0)));
+    if (update.state === 'downloading' && percent !== update.percent) setUpdate({ ...update, percent });
+  });
+  updater.on('update-downloaded', (info) => setUpdate({ state: 'ready', version: info.version }));
+  updater.on('error', () => {
+    // Нет интернета или GitHub недоступен — тихо попробуем позже.
+    if (update.state === 'checking' || update.state === 'downloading') setUpdate({ state: 'idle' });
+    if (manualCheck) notify('Не удалось проверить обновления', 'Проверьте интернет и попробуйте позже.');
+    manualCheck = false;
+  });
+
+  const check = () => {
+    if (canCheck()) runCheck();
+  };
+  setTimeout(check, 3000);
+  updateTimer = setInterval(check, UPDATE_EVERY);
+}
+
+/** Пока идёт проверка или загрузка, второй раз не начинаем. */
+const canCheck = () => update.state === 'idle' || update.state === 'updated';
+
+function checkUpdatesNow() {
+  if (!updater) return notify('Обновления', 'Проверка работает в установленной программе.');
+  if (update.state === 'ready') return installUpdate();
+  if (!canCheck()) return;
+  manualCheck = true;
+  runCheck();
+}
+
+/** Ошибки проверки и загрузки приходят событием 'error', промисы просто гасим. */
+function runCheck() {
+  updater
+    .checkForUpdates()
+    .then((r) => r?.downloadPromise?.catch(() => {}))
+    .catch(() => {});
+}
+
+function installUpdate() {
+  if (!updater || update.state !== 'ready') return;
+  clearInterval(updateTimer);
+  saveWindowState();
+  // Тихая установка поверх старой версии и сразу запуск новой.
+  setImmediate(() => updater.quitAndInstall(true, true));
+}
+
+function notify(message, detail) {
+  if (!win || win.isDestroyed()) return;
+  void dialog.showMessageBox(win, { type: 'info', buttons: ['OK'], title: 'Arrestov', message, detail });
+}
+
+/** После обновления один раз показываем «Обновлено до …». */
+function markVersion() {
+  const prev = settings.lastVersion;
+  if (prev && prev !== app.getVersion()) update = { state: 'updated', version: app.getVersion() };
+  if (prev !== app.getVersion()) {
+    settings.lastVersion = app.getVersion();
+    saveSettings();
+  }
 }
 
 // ───────── Связь с панелью ─────────
@@ -361,6 +481,11 @@ ipcMain.on('ui:menu', (e) => {
         loadSite();
       },
     },
+    {
+      label: update.state === 'ready' ? `Установить обновление ${update.version}` : 'Проверить обновления',
+      enabled: canCheck() || update.state === 'ready',
+      click: checkUpdatesNow,
+    },
     { label: `Arrestov ${app.getVersion()}`, enabled: false },
   );
   Menu.buildFromTemplate(items).popup({ window: win });
@@ -377,6 +502,12 @@ ipcMain.handle('ui:setSite', (e, value) => {
   loadedOnce = false;
   loadSite();
   return { ok: true };
+});
+
+ipcMain.on('ui:update', (e, action) => {
+  if (!fromUi(e)) return;
+  if (action === 'install') installUpdate();
+  else if (action === 'dismiss' && update.state === 'updated') setUpdate({ state: 'idle' });
 });
 
 ipcMain.on('ui:cancelSetup', (e) => {
@@ -402,7 +533,9 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(() => {
     loadSettings();
+    markVersion();
     createWindow();
+    setupUpdates();
   });
   app.on('window-all-closed', () => app.quit());
 }

@@ -1,7 +1,7 @@
 {
   "name": "arrestov-launcher",
   "productName": "Arrestov",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Лаунчер семьи Arrestov",
   "author": "Arrestov",
   "private": true,
@@ -72,6 +72,14 @@
       "category": "Game",
       "artifactName": "Arrestov.${ext}"
     },
-    "publish": null
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/shadowsvrp-commits/arrestov/releases/latest/download"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

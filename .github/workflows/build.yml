@@ -1,7 +1,10 @@
 # Сборка установщика для Windows и выкладка в Releases.
 # Запускается сама при каждом изменении в main, а также вручную:
 # вкладка Actions → «Сборка лаунчера» → Run workflow.
-# Тег релиза — launcher-v<версия из package.json>. Ссылка для скачивания постоянная:
+#
+# Новый релиз появляется, только когда в package.json новая версия (тег launcher-v<версия>).
+# Вместе с установщиком выкладывается latest.yml — по нему лаунчеры у всех сами находят обновление.
+# Ссылка для скачивания постоянная:
 # https://github.com/<владелец>/<репозиторий>/releases/latest/download/Arrestov-Setup.exe
 name: Сборка лаунчера
 
@@ -27,10 +30,33 @@ jobs:
       - name: Версия
         id: ver
         shell: pwsh
-        run: '"tag=launcher-v$((Get-Content package.json -Raw | ConvertFrom-Json).version)" >> $env:GITHUB_OUTPUT'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "launcher-v$((Get-Content package.json -Raw | ConvertFrom-Json).version)"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          gh release view $tag --repo ${{ github.repository }} *> $null
+          if ($LASTEXITCODE -eq 0) {
+            "exists=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Релиз $tag уже есть — чтобы выпустить обновление, поднимите version в package.json."
+          } else {
+            "exists=false" >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+      - name: Проверить файлы обновления
+        if: steps.ver.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          Get-Content dist/latest.yml
+          if (-not (Select-String -Path dist/latest.yml -Pattern 'Arrestov-Setup.exe' -Quiet)) { throw 'latest.yml без установщика' }
       - name: Выложить в Releases
+        if: steps.ver.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: Лаунчер Arrestov ${{ steps.ver.outputs.tag }}
-          files: dist/Arrestov-Setup.exe
+          make_latest: true
+          files: |
+            dist/Arrestov-Setup.exe
+            dist/Arrestov-Setup.exe.blockmap
+            dist/latest.yml

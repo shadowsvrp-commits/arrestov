@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('launcher', {
   menu: () => ipcRenderer.send('ui:menu'),
   setSite: (url) => ipcRenderer.invoke('ui:setSite', String(url).slice(0, 300)),
   cancelSetup: () => ipcRenderer.send('ui:cancelSetup'),
+  update: (action) => ipcRenderer.send('ui:update', String(action)),
   onState: (cb) => {
     ipcRenderer.removeAllListeners('state');
     ipcRenderer.on('state', (_e, state) => cb(state));
