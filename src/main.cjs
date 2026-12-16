@@ -3,10 +3,12 @@
 // Страницы открываются в изолированном виде (без доступа к компьютеру, кроме микрофона для голосовых каналов),
 // внешние ссылки — в обычном браузере.
 
-const { app, BrowserWindow, WebContentsView, Menu, ipcMain, shell, session, dialog } = require('electron');
+const { app, BrowserWindow, WebContentsView, Menu, ipcMain, shell, session, dialog, net } = require('electron');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { CATALOG, createStore } = require('./store.cjs');
 
 const BAR = 40; // высота верхней панели
 const BG = '#060607';
@@ -82,6 +84,7 @@ const freshStatus = () => ({ loaded: false, failed: false, navFailed: false, err
 const status = { main: freshStatus(), servers: freshStatus() };
 let active = 'main';
 let setupOpen = false;
+let storeOpen = false; // экран «Игры» поверх сайта
 let htmlFullscreen = false;
 let voiceLive = false;
 
@@ -123,6 +126,7 @@ function isDiscordAuth(url) {
 
 function computeMode() {
   if (!siteOrigin() || setupOpen) return 'setup';
+  if (storeOpen) return 'store';
   const st = status[active];
   if (st.failed) return 'offline';
   if (!st.loaded) return 'loading';
@@ -169,6 +173,7 @@ function sendState() {
     fullscreen: htmlFullscreen,
     voiceLive,
     update,
+    gamesUpdate: !!store?.state().some((g) => g.hasUpdate),
   });
 }
 
@@ -296,6 +301,11 @@ function createView(section) {
   // Внутри окна — только SHADER (и вход через Discord). YouTube и прочее открываются в браузере.
   // Ссылка в другой вид открывается там, а эта страница остаётся как была (голос не рвётся).
   const guard = (e, url) => {
+    if (isStoreLink(url)) {
+      e.preventDefault();
+      openStore();
+      return;
+    }
     if (isDiscordAuth(url)) return;
     if (!isSiteUrl(url)) {
       e.preventDefault();
@@ -311,7 +321,8 @@ function createView(section) {
   wc.on('will-navigate', guard);
   wc.on('will-redirect', guard);
   wc.setWindowOpenHandler(({ url }) => {
-    openExternal(url);
+    if (isStoreLink(url)) openStore();
+    else openExternal(url);
     return { action: 'deny' };
   });
   wc.on('will-attach-webview', (e) => e.preventDefault());
@@ -582,6 +593,77 @@ function markVersion() {
   }
 }
 
+// ───────── Игры ─────────
+// Магазин игр SHADER (src/store.cjs): ставит самостоятельные игры и запускает их отдельным процессом.
+// Ссылка shader://games/<id> на сайте открывает этот экран.
+
+/** @type {ReturnType<typeof createStore> | null} */
+let store = null;
+let storeCheckedAt = 0;
+const isStoreLink = (url) => /^shader:\/\/games(?:\/[a-z0-9-]*)?$/i.test(String(url));
+// Для автотестов без сборки: свой сервер релизов (только 127.0.0.1) и своя «папка Windows».
+const DEV_STORE_URL = app.isPackaged ? null : /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.SHADER_STORE_URL || '') ? process.env.SHADER_STORE_URL : null;
+const DEV_STORE_ROOT = app.isPackaged ? null : process.env.SHADER_STORE_ROOT || null;
+// …и проверка полного цикла на игре, которая в каталоге пока «Скоро».
+const DEV_RELEASED = !app.isPackaged && process.env.SHADER_STORE_RELEASED === '1';
+const storeSupported = () => process.platform === 'win32' || !!DEV_STORE_ROOT;
+
+function setupStore() {
+  const local = DEV_STORE_ROOT ? path.join(DEV_STORE_ROOT, 'Local') : process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  store = createStore({
+    ...(DEV_RELEASED ? { catalog: CATALOG.map((g) => ({ ...g, soon: false, name: 'PHANTOM CARDS', tagline: 'Проверка магазина' })) } : {}),
+    appData: DEV_STORE_ROOT ? path.join(DEV_STORE_ROOT, 'Roaming') : app.getPath('appData'),
+    localAppData: local,
+    temp: DEV_STORE_ROOT ? path.join(DEV_STORE_ROOT, 'Temp') : app.getPath('temp'),
+    fetch: (url, init) => net.fetch(url, init),
+    ...(DEV_STORE_URL ? { base: (g) => `${DEV_STORE_URL}/${g.id}` } : {}),
+    // В автотестах «EXE» — скрипты Node.
+    ...(DEV_STORE_ROOT ? { run: devRun, launch: (file) => void devRun(file, []) } : {}),
+    onChange: (games) => {
+      if (win && !win.isDestroyed()) win.webContents.send('store', { games, supported: storeSupported() });
+      sendState();
+    },
+  });
+  // Раз в пару часов смотрим, не вышли ли обновления игр (точка на кнопке «Игры»).
+  if (storeSupported()) {
+    setTimeout(refreshGames, 8000);
+    setInterval(refreshGames, UPDATE_EVERY);
+  }
+}
+
+function devRun(file, args) {
+  return new Promise((resolve) => {
+    const { spawn } = require('node:child_process');
+    const c = spawn(process.execPath, [file, ...args], { stdio: 'ignore', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ELECTRON_NO_ASAR: '1' } });
+    c.once('error', () => resolve(-1));
+    c.once('exit', (code) => resolve(code ?? -1));
+  });
+}
+
+function refreshGames() {
+  if (!store || !storeSupported()) return;
+  storeCheckedAt = Date.now();
+  for (const g of store.catalog) if (!g.soon) void store.refresh(g.id).catch(() => {});
+}
+
+function openStore() {
+  if (!win || !siteOrigin()) return;
+  storeOpen = true;
+  setupOpen = false;
+  win.setTitle(`Игры — ${NAME}`);
+  refresh();
+  if (Date.now() - storeCheckedAt > 30_000) refreshGames();
+}
+
+function closeStore() {
+  if (!storeOpen) return;
+  storeOpen = false;
+  win?.setTitle(status[active].title || NAME);
+  refresh();
+  if (computeMode() === 'site') current()?.webContents.focus();
+  else if (!views[active]) loadIn(active);
+}
+
 // ───────── Связь с панелью ─────────
 
 /** Команды принимаем только от своей панели (локальный файл), не от сайта. */
@@ -598,12 +680,64 @@ ipcMain.on('ui:nav', (e, action) => {
   else if (action === 'forward' && h?.canGoForward()) h.goForward();
   else if (action === 'reload') reloadActive();
   else if (action === 'home') loadIn(active);
-  else if (action === 'voice') show('servers');
+  else if (action === 'voice') {
+    closeStore();
+    show('servers');
+  } else if (action === 'games') {
+    if (storeOpen) closeStore();
+    else openStore();
+  }
+});
+
+ipcMain.on('store:ready', (e) => {
+  if (fromUi(e) && store) win.webContents.send('store', { games: store.state(), supported: storeSupported() });
+});
+
+ipcMain.handle('store:act', async (e, id, action) => {
+  if (!fromUi(e) || !store) return { ok: false, error: 'Нет доступа' };
+  const game = store.catalog.find((g) => g.id === id);
+  if (!game) return { ok: false, error: 'Такой игры нет' };
+  if (game.soon) return { ok: false, error: 'Игра скоро выйдет' };
+  if (!storeSupported()) return { ok: false, error: 'Игры ставятся в SHADER для Windows' };
+  try {
+    if (action === 'refresh') return { ok: true, game: await store.refresh(id) };
+    if (action === 'install') return { ok: true, ...(await store.install(id)) };
+    if (action === 'verify') return { ok: true, check: await store.verify(id) };
+    if (action === 'play') return await store.play(id);
+    if (action === 'cancel') {
+      store.cancel(id);
+      return { ok: true };
+    }
+    if (action === 'folder') {
+      const dir = store.detect(id)?.dir;
+      if (dir) void shell.openPath(dir);
+      return { ok: !!dir };
+    }
+    if (action === 'uninstall') {
+      const g = store.catalog.find((x) => x.id === id);
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question',
+        buttons: ['Удалить', 'Отмена'],
+        defaultId: 1,
+        cancelId: 1,
+        title: NAME,
+        message: `Удалить ${g.name}?`,
+        detail: `Сохранения останутся в папке %APPDATA%\\${g.dataDirName}: если поставить игру снова, прогресс вернётся.`,
+      });
+      if (response !== 0) return { ok: false, canceled: true };
+      return await store.uninstall(id);
+    }
+    return { ok: false, error: 'Неизвестное действие' };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
 });
 
 ipcMain.on('ui:menu', (e) => {
   if (!fromUi(e) || !win) return;
   const items = [
+    { label: storeOpen ? 'Вернуться в SHADER' : 'Игры', click: () => (storeOpen ? closeStore() : openStore()) },
+    { type: 'separator' },
     { label: 'Обновить', accelerator: 'F5', click: reloadActive },
     { label: 'Крупнее', accelerator: 'CmdOrCtrl+=', click: () => zoom(+1) },
     { label: 'Мельче', accelerator: 'CmdOrCtrl+-', click: () => zoom(-1) },
@@ -720,6 +854,7 @@ if (!app.requestSingleInstanceLock()) {
     loadSettings();
     markVersion();
     createWindow();
+    setupStore();
     setupUpdates();
   });
   app.on('window-all-closed', () => app.quit());
