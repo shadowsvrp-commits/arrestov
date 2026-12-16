@@ -37,17 +37,14 @@ function render(s) {
   body.dataset.mode = s.mode;
   body.dataset.loading = String(!!s.loading);
   body.dataset.platform = s.platform;
-  body.dataset.section = s.section || 'arrestov';
+  body.dataset.section = s.section || 'main';
   $('#host').textContent = s.host || '';
-  $('[data-nav="back"]').disabled = !s.canBack || s.mode !== 'site';
+  // «Назад» работает и с экрана ошибки: например, если не открылся вход через Discord.
+  $('[data-nav="back"]').disabled = !s.canBack || !['site', 'offline'].includes(s.mode);
   $('[data-nav="forward"]').disabled = !s.canForward || s.mode !== 'site';
-  document.querySelectorAll('.tab').forEach((b) => {
-    b.setAttribute('aria-current', b.dataset.section === body.dataset.section ? 'page' : 'false');
-    b.disabled = !s.host;
-  });
-  // Вы в голосовом канале SHADER: точка на вкладке, а на сайте семьи — кнопка «В голосе» (вернуться в SHADER).
+  // Вы в голосовом канале, а открыт другой раздел: кнопка «В голосе» возвращает на сервер.
   body.dataset.voice = String(!!s.voiceLive);
-  $('#mic').hidden = !(s.voiceLive && s.section !== 'shader');
+  $('#mic').hidden = !(s.voiceLive && s.section !== 'servers');
   $('#offline-text').textContent = s.error || '';
   $('#change-site').hidden = !s.canChangeSite;
   $('#setup-cancel').hidden = !s.host;
@@ -59,7 +56,6 @@ function render(s) {
 }
 
 document.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => api.nav(b.dataset.nav)));
-document.querySelectorAll('.tab[data-section]').forEach((b) => b.addEventListener('click', () => api.nav(b.dataset.section)));
 $('#mic').addEventListener('click', () => api.nav('voice'));
 $('#menu').addEventListener('click', () => api.menu());
 $('#upd').addEventListener('click', () => {

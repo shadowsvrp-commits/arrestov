@@ -4,32 +4,25 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Arrestov</title>
+  <title>SHADER</title>
   <link rel="stylesheet" href="app.css">
 </head>
-<body data-section="arrestov">
+<body data-section="main">
   <header class="bar">
-    <!-- Два раздела одного приложения: сайт семьи и SHADER (серверы, голос, программы). -->
-    <nav class="tabs" aria-label="Разделы">
-      <button type="button" class="tab" data-section="arrestov" title="Arrestov — сайт семьи (Ctrl + 1)">
-        <img class="logo" src="logo.webp" alt="" width="22" height="22">
-        <span class="tab__word tab__word--arrestov">ARRESTOV</span>
-      </button>
-      <button type="button" class="tab" data-section="shader" title="SHADER — серверы, голос и программы (Ctrl + 2)">
-        <svg class="bat" viewBox="-500 0 1000 300" aria-hidden="true">
-          <defs>
-            <linearGradient id="bat-g" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stop-color="#ffffff"/>
-              <stop offset=".45" stop-color="#c9ccd3"/>
-              <stop offset=".62" stop-color="#7f848d"/>
-              <stop offset="1" stop-color="#dfe1e6"/>
-            </linearGradient>
-          </defs>
-          <path fill="url(#bat-g)" d="M0 92L36 14L60 88L96 98L182 80L318 36L496 4L438 104L432 172L362 116L326 204L262 132L216 220L162 152L104 186L56 200L0 296L-56 200L-104 186L-162 152L-216 220L-262 132L-326 204L-362 116L-432 172L-438 104L-496 4L-318 36L-182 80L-96 98L-60 88L-36 14Z"/>
-        </svg>
-        <span class="tab__word tab__word--shader">SHADER</span>
-      </button>
-    </nav>
+    <div class="brand" aria-label="SHADER">
+      <svg class="bat" viewBox="-500 0 1000 300" aria-hidden="true">
+        <defs>
+          <linearGradient id="bat-g" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#ffffff"/>
+            <stop offset=".45" stop-color="#c9ccd3"/>
+            <stop offset=".62" stop-color="#7f848d"/>
+            <stop offset="1" stop-color="#dfe1e6"/>
+          </linearGradient>
+        </defs>
+        <path fill="url(#bat-g)" d="M0 92L36 14L60 88L96 98L182 80L318 36L496 4L438 104L432 172L362 116L326 204L262 132L216 220L162 152L104 186L56 200L0 296L-56 200L-104 186L-162 152L-216 220L-262 132L-326 204L-362 116L-432 172L-438 104L-496 4L-318 36L-182 80L-96 98L-60 88L-36 14Z"/>
+      </svg>
+      <span class="brand__word">SHADER</span>
+    </div>
     <nav class="nav" aria-label="Навигация">
       <button type="button" data-nav="back" title="Назад (Alt + ←)" aria-label="Назад">
         <svg viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
@@ -42,7 +35,7 @@
       </button>
     </nav>
     <div class="host" id="host"></div>
-    <button type="button" class="mic" id="mic" hidden title="Микрофон используется: вы в голосовом канале SHADER" aria-label="Вы в голосовом канале SHADER">
+    <button type="button" class="mic" id="mic" hidden title="Вы в голосовом канале — вернуться на сервер" aria-label="Вы в голосовом канале — вернуться на сервер">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
       <span>В голосе</span>
     </button>
@@ -61,22 +54,20 @@
   <main class="screen">
     <section class="panel" data-screen="loading" aria-live="polite">
       <div class="pulse">
-        <img class="logo big only-arrestov" src="logo.webp" alt="" width="96" height="96">
-        <img class="bat3d only-shader" src="bat-3d.webp" alt="" width="220" height="74">
+        <img class="bat3d" src="bat-3d.webp" alt="" width="260" height="88">
       </div>
       <p class="muted">Подключаемся…</p>
     </section>
 
     <section class="panel" data-screen="setup">
-      <img class="logo hero" src="logo.webp" alt="" width="120" height="120">
-      <h1>ARRESTOV</h1>
-      <p class="pair" aria-hidden="true"><span></span>и<b>SHADER</b><span></span></p>
+      <img class="bat3d" src="bat-3d.webp" alt="" width="260" height="88">
+      <h1>SHADER</h1>
       <p class="slogan">Много шумишь? <b>Долго сидишь.</b></p>
       <form id="setup" class="form" novalidate>
         <label for="site">Адрес сайта семьи</label>
         <div class="input-wrap">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/></svg>
-          <input id="site" name="site" type="text" inputmode="url" autocomplete="url" spellcheck="false" placeholder="arrestov.vercel.app" maxlength="300" required>
+          <input id="site" name="site" type="text" inputmode="url" autocomplete="url" spellcheck="false" placeholder="shaderapp.vercel.app" maxlength="300" required>
         </div>
         <p class="hint">Его даёт админ семьи. Вводится один раз.</p>
         <p class="error" id="setup-error" role="alert"></p>
@@ -89,7 +80,7 @@
       <div class="icon-circle" aria-hidden="true">
         <svg viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/></svg>
       </div>
-      <h2>Сайт не открылся</h2>
+      <h2>SHADER не открылся</h2>
       <p class="muted" id="offline-text"></p>
       <button type="button" class="btn" id="retry">Повторить</button>
       <button type="button" class="btn btn--ghost" id="change-site" hidden>Сменить адрес</button>

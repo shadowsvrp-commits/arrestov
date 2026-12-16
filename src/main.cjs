@@ -1,6 +1,6 @@
 'use strict';
-// Лаунчер семьи Arrestov: отдельное окно с сайтом семьи и SHADER (две вкладки одного приложения).
-// Сайт открывается в изолированном виде (без доступа к компьютеру, кроме микрофона для голосовых каналов),
+// SHADER для Windows: окно приложения SHADER (серверы и голос, документы, памятка, состав, программы).
+// Страницы открываются в изолированном виде (без доступа к компьютеру, кроме микрофона для голосовых каналов),
 // внешние ссылки — в обычном браузере.
 
 const { app, BrowserWindow, WebContentsView, Menu, ipcMain, shell, session, dialog } = require('electron');
@@ -9,11 +9,12 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const BAR = 40; // высота верхней панели
-const BG = '#08080A';
+const BG = '#060607';
+const NAME = 'SHADER';
 const ROOT = path.join(__dirname, '..');
 const UI_FILE = path.join(ROOT, 'ui', 'index.html');
 const UI_URL = pathToFileURL(UI_FILE).href;
-const PARTITION = 'persist:arrestov';
+const PARTITION = 'persist:shader';
 const UPDATE_EVERY = 2 * 3600_000; // как часто проверять обновления, пока лаунчер открыт
 
 // ───────── Настройки ─────────
@@ -66,20 +67,20 @@ const siteOrigin = () => DEV_URL ?? BAKED ?? normalizeSite(settings.siteUrl);
 const canChangeSite = () => !BAKED && !DEV_URL;
 
 // ───────── Окно ─────────
-// Два раздела одного приложения — два вида: сайт семьи (Arrestov) и SHADER (серверы, голос, программы).
-// Сессия общая (один вход), страницы свои: голос в SHADER не обрывается, пока открыт сайт семьи.
+// Одно приложение, два вида: серверы (каналы и голос) и всё остальное (главная, документы, памятка, состав…).
+// Сессия общая (один вход), страницы свои: голос на сервере не обрывается, пока открыты другие разделы.
 
-const SECTIONS = ['arrestov', 'shader'];
-const ROOT_PATH = { arrestov: '/', shader: '/shader' };
+const SECTIONS = ['main', 'servers'];
+const ROOT_PATH = { main: '/shader', servers: '/shader/s' };
 const VOICE_MARK = '🔊'; // SHADER ставит его в начало заголовка, пока вы в голосовом канале
 
 /** @type {BrowserWindow | null} */
 let win = null;
 /** @type {Record<string, WebContentsView | null>} */
-const views = { arrestov: null, shader: null };
+const views = { main: null, servers: null };
 const freshStatus = () => ({ loaded: false, failed: false, navFailed: false, error: '', failedUrl: '', lastUrl: '', title: '', wasLogin: false });
-const status = { arrestov: freshStatus(), shader: freshStatus() };
-let active = 'arrestov';
+const status = { main: freshStatus(), servers: freshStatus() };
+let active = 'main';
 let setupOpen = false;
 let htmlFullscreen = false;
 let voiceLive = false;
@@ -92,19 +93,33 @@ const isSiteUrl = (url) => {
   }
 };
 
-/** Раздел адреса: /shader… — SHADER, вход (/login) — общий (остаётся там, где открыт), остальное — сайт семьи. */
+/** Вид для адреса: /shader/s… — серверы, вход (/login) — общий (остаётся там, где открыт), остальное — главный. */
 function sectionOf(url) {
   try {
     const { pathname } = new URL(url);
-    if (/^\/shader(\/|$)/.test(pathname)) return 'shader';
+    if (/^\/shader\/s(\/|$)/.test(pathname)) return 'servers';
     if (pathname === '/login') return null;
-    return 'arrestov';
+    return 'main';
   } catch {
     return null;
   }
 }
 
 const current = () => views[active];
+
+/**
+ * Вход через Discord (привязка аккаунта) идёт прямо в окне: в обычном браузере человек может быть не залогинен
+ * в Discord, а вернуться надо сюда же. Только страницы входа и подтверждения — остальное в браузере.
+ */
+function isDiscordAuth(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && (u.hostname === 'discord.com' || u.hostname === 'www.discord.com')
+      && /^\/(?:oauth2\/authorize|login|api\/oauth2\/authorize)(?:\/|$)/.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
 
 function computeMode() {
   if (!siteOrigin() || setupOpen) return 'setup';
@@ -184,26 +199,19 @@ function show(section, url) {
     saveSettings();
   }
   if (url || !views[section]) loadIn(section, url);
-  win.setTitle(status[section].title || 'Arrestov');
+  win.setTitle(status[section].title || NAME);
   refresh();
   if (computeMode() === 'site') views[section].webContents.focus();
 }
 
 /**
- * Переход из одного раздела в другой. На главную раздела (кнопка SHADER на сайте, «← Arrestov») —
- * просто показываем его вкладку как была: так не теряется открытый канал и голос.
+ * Переход из одного вида в другой. На главную вида («Серверы» в меню сайта) — просто показываем его как был:
+ * так не теряется открытый канал и голос.
  */
 function jump(to, url) {
   const u = new URL(url);
   const home = u.pathname === ROOT_PATH[to] && !u.search && !u.hash;
   show(to, home && views[to] && status[to].loaded ? undefined : url);
-}
-
-/** Клик по вкладке. Повторный клик — на главную раздела (но не выкидываем из голосового канала). */
-function switchTab(section) {
-  if (section !== active || computeMode() !== 'site') return show(section);
-  if (section === 'shader' && voiceLive) return;
-  loadIn(section);
 }
 
 function reloadActive() {
@@ -215,9 +223,9 @@ function reloadActive() {
 
 function setupSession() {
   const ses = session.fromPartition(PARTITION);
-  // Метка в User-Agent: сайт прячет кнопку «Скачать лаунчер» внутри лаунчера.
-  const ua = ses.getUserAgent().replace(/\s?Electron\/\S+/, '').replace(/\s?arrestov-launcher\/\S+/i, '');
-  ses.setUserAgent(`${ua} ArrestovLauncher/${app.getVersion()}`);
+  // Метка в User-Agent: по ней сайт открывает разделы приложения (в браузере — только страница со скачиванием).
+  const ua = ses.getUserAgent().replace(/\s?Electron\/\S+/, '').replace(/\s?(?:arrestov-launcher|SHADER)\/\S+/gi, '');
+  ses.setUserAgent(`${ua} ShaderApp/${app.getVersion()}`);
 
   // Разрешаем только то, что нужно сайту: вставку скрина из буфера, полноэкранное видео
   // и микрофон для голосовых каналов SHADER. Камеру, экран и всё остальное — нет.
@@ -243,9 +251,6 @@ function handleKeys(e, input) {
   if (key === 'F5' || (ctrl && key.toLowerCase() === 'r' && !input.alt)) {
     e.preventDefault();
     reloadActive();
-  } else if (ctrl && !input.alt && !input.shift && (key === '1' || key === '2')) {
-    e.preventDefault();
-    show(key === '1' ? 'arrestov' : 'shader');
   } else if (input.alt && key === 'ArrowLeft') {
     e.preventDefault();
     if (h?.canGoBack()) h.goBack();
@@ -277,8 +282,8 @@ function createView(section) {
       webviewTag: false,
       spellcheck: false,
       devTools: !app.isPackaged,
-      // Голос и чат SHADER живут, пока окно свёрнуто или открыт сайт семьи.
-      backgroundThrottling: section !== 'shader',
+      // Голос и чат на сервере живут, пока окно свёрнуто или открыт другой раздел.
+      backgroundThrottling: section !== 'servers',
     },
   });
   v.setBackgroundColor(BG);
@@ -288,9 +293,10 @@ function createView(section) {
   const wc = v.webContents;
   const st = status[section];
 
-  // Внутри окна — только сайт семьи. Discord, YouTube и прочее открываются в браузере.
-  // Ссылка в другой раздел открывается его вкладкой, а эта страница остаётся как была (голос не рвётся).
+  // Внутри окна — только SHADER (и вход через Discord). YouTube и прочее открываются в браузере.
+  // Ссылка в другой вид открывается там, а эта страница остаётся как была (голос не рвётся).
   const guard = (e, url) => {
+    if (isDiscordAuth(url)) return;
     if (!isSiteUrl(url)) {
       e.preventDefault();
       openExternal(url);
@@ -340,8 +346,8 @@ function createView(section) {
   wc.on('did-stop-loading', sendState);
   wc.on('page-title-updated', (_e, title) => {
     st.title = title;
-    if (section === active) win?.setTitle(title || 'Arrestov');
-    if (section === 'shader' && title.startsWith(VOICE_MARK) !== voiceLive) {
+    if (section === active) win?.setTitle(title || NAME);
+    if (section === 'servers' && title.startsWith(VOICE_MARK) !== voiceLive) {
       voiceLive = !voiceLive;
       sendState();
     }
@@ -360,13 +366,13 @@ function createView(section) {
     st.failed = true;
     st.error = describeError(code, desc);
     if (isSiteUrl(url)) st.failedUrl = url;
-    if (section === 'shader') voiceLive = false;
+    if (section === 'servers') voiceLive = false;
     refresh();
   });
   wc.on('render-process-gone', () => {
     st.failed = true;
     st.error = 'Страница закрылась с ошибкой.';
-    if (section === 'shader') voiceLive = false;
+    if (section === 'servers') voiceLive = false;
     refresh();
   });
   wc.on('enter-html-full-screen', () => {
@@ -386,10 +392,10 @@ function createView(section) {
 
 function describeError(code, desc) {
   if ([-105, -106, -109, -118, -137, -21, -100, -101, -102, -7].includes(code)) {
-    return 'Нет связи с сайтом. Проверьте интернет и попробуйте ещё раз.';
+    return 'Нет связи с SHADER. Проверьте интернет и попробуйте ещё раз.';
   }
-  if (code <= -200 && code > -300) return 'Сайт не прошёл проверку безопасности (сертификат). Обратитесь к админу семьи.';
-  return `Не удалось открыть сайт (${desc || code}).`;
+  if (code <= -200 && code > -300) return 'Адрес не прошёл проверку безопасности (сертификат). Обратитесь к администрации.';
+  return `Не удалось открыть SHADER (${desc || code}).`;
 }
 
 function zoom(dir) {
@@ -418,7 +424,7 @@ function createWindow() {
     minWidth: 400,
     minHeight: 560,
     show: false,
-    title: 'Arrestov',
+    title: NAME,
     backgroundColor: BG,
     icon: path.join(ROOT, 'build', 'icon.png'),
     titleBarStyle: 'hidden',
@@ -451,18 +457,18 @@ function createWindow() {
   win.on('close', saveWindowState);
   win.on('closed', () => {
     win = null;
-    views.arrestov = null;
-    views.shader = null;
+    views.main = null;
+    views.servers = null;
   });
 
-  // Открываем тот раздел, где были в прошлый раз.
-  active = settings.section === 'shader' ? 'shader' : 'arrestov';
+  // Открываем тот вид, где были в прошлый раз.
+  active = settings.section === 'servers' ? 'servers' : 'main';
   if (siteOrigin()) loadIn(active);
   else refresh();
 }
 
 // ───────── Обновления ─────────
-// Новая версия выкладывается в GitHub Releases (latest.yml + Arrestov-Setup.exe).
+// Новая версия выкладывается в GitHub Releases (latest.yml + SHADER-Setup.exe).
 // Лаунчер сам её находит, скачивает в фоне и ставит: по кнопке «Перезапустить» или сам при закрытии.
 
 /** @type {{ state: 'idle' | 'checking' | 'downloading' | 'ready' | 'updated', version?: string, percent?: number }} */
@@ -490,7 +496,7 @@ function setupUpdates() {
   if (DEV_UPDATE_URL) {
     // Без сборки нет app-update.yml — пишем его сами в папку данных.
     const devConfig = path.join(app.getPath('userData'), 'dev-app-update.yml');
-    fs.writeFileSync(devConfig, `provider: generic\nurl: ${DEV_UPDATE_URL}\nupdaterCacheDirName: arrestov-launcher-updater-dev\n`);
+    fs.writeFileSync(devConfig, `provider: generic\nurl: ${DEV_UPDATE_URL}\nupdaterCacheDirName: shader-updater-dev\n`);
     updater.forceDevUpdateConfig = true;
     updater.updateConfigPath = devConfig;
   }
@@ -508,7 +514,7 @@ function setupUpdates() {
   });
   updater.on('update-not-available', () => {
     if (update.state === 'checking') setUpdate({ state: 'idle' });
-    if (manualCheck) notify('У вас последняя версия', `Arrestov ${app.getVersion()}`);
+    if (manualCheck) notify('У вас последняя версия', `${NAME} ${app.getVersion()}`);
     manualCheck = false;
   });
   updater.on('update-available', (info) => {
@@ -563,7 +569,7 @@ function installUpdate() {
 
 function notify(message, detail) {
   if (!win || win.isDestroyed()) return;
-  void dialog.showMessageBox(win, { type: 'info', buttons: ['OK'], title: 'Arrestov', message, detail });
+  void dialog.showMessageBox(win, { type: 'info', buttons: ['OK'], title: NAME, message, detail });
 }
 
 /** После обновления один раз показываем «Обновлено до …». */
@@ -592,24 +598,17 @@ ipcMain.on('ui:nav', (e, action) => {
   else if (action === 'forward' && h?.canGoForward()) h.goForward();
   else if (action === 'reload') reloadActive();
   else if (action === 'home') loadIn(active);
-  else if (action === 'arrestov' || action === 'shader') switchTab(action);
-  else if (action === 'voice') show('shader');
+  else if (action === 'voice') show('servers');
 });
 
 ipcMain.on('ui:menu', (e) => {
   if (!fromUi(e) || !win) return;
-  const wc = current()?.webContents;
   const items = [
-    { label: 'Сайт семьи', accelerator: 'CmdOrCtrl+1', type: 'checkbox', checked: active === 'arrestov', click: () => show('arrestov') },
-    { label: voiceLive ? 'SHADER — вы в голосе' : 'SHADER', accelerator: 'CmdOrCtrl+2', type: 'checkbox', checked: active === 'shader', click: () => show('shader') },
-    { type: 'separator' },
     { label: 'Обновить', accelerator: 'F5', click: reloadActive },
     { label: 'Крупнее', accelerator: 'CmdOrCtrl+=', click: () => zoom(+1) },
     { label: 'Мельче', accelerator: 'CmdOrCtrl+-', click: () => zoom(-1) },
     { label: 'Обычный размер', accelerator: 'CmdOrCtrl+0', click: () => zoom(0) },
     { label: 'Во весь экран', accelerator: 'F11', click: () => win.setFullScreen(!win.isFullScreen()) },
-    { type: 'separator' },
-    { label: 'Открыть в браузере', enabled: !!siteOrigin(), click: () => openExternal(wc?.getURL() || siteOrigin()) },
   ];
   if (canChangeSite()) {
     items.push({
@@ -623,15 +622,15 @@ ipcMain.on('ui:menu', (e) => {
   items.push(
     { type: 'separator' },
     {
-      label: 'Выйти из всех аккаунтов в лаунчере',
+      label: 'Выйти из всех аккаунтов',
       click: async () => {
         const { response } = await dialog.showMessageBox(win, {
           type: 'question',
           buttons: ['Выйти', 'Отмена'],
           defaultId: 1,
           cancelId: 1,
-          title: 'Arrestov',
-          message: 'Выйти из всех аккаунтов в лаунчере?',
+          title: NAME,
+          message: 'Выйти из всех аккаунтов в SHADER?',
           detail: 'Сохранённые аккаунты пропадут, войти можно будет заново по нику и паролю.',
         });
         if (response !== 0) return;
@@ -644,7 +643,7 @@ ipcMain.on('ui:menu', (e) => {
       enabled: canCheck() || update.state === 'ready',
       click: checkUpdatesNow,
     },
-    { label: `Arrestov ${app.getVersion()}`, enabled: false },
+    { label: `${NAME} ${app.getVersion()}`, enabled: false },
   );
   Menu.buildFromTemplate(items).popup({ window: win });
 });
@@ -653,7 +652,7 @@ ipcMain.handle('ui:setSite', (e, value) => {
   if (!fromUi(e)) return { ok: false, error: 'Нет доступа' };
   if (!canChangeSite()) return { ok: false, error: 'Адрес задан при сборке лаунчера' };
   const origin = normalizeSite(value);
-  if (!origin) return { ok: false, error: 'Нужен адрес сайта, например arrestov.vercel.app' };
+  if (!origin) return { ok: false, error: 'Нужен адрес сайта, например shaderapp.vercel.app' };
   settings.siteUrl = origin;
   delete settings.lastUrl;
   saveSettings();
@@ -684,6 +683,26 @@ ipcMain.on('ui:cancelSetup', (e) => {
 
 // Для автотестов без сборки: отдельная папка данных.
 if (!app.isPackaged && process.env.ARRESTOV_USER_DATA) app.setPath('userData', process.env.ARRESTOV_USER_DATA);
+else carryOldSettings();
+
+/**
+ * До 1.3 программа называлась иначе и хранила настройки в своей папке. Переносим размер окна и масштаб
+ * (вход не переносим: у SHADER новый адрес, войти нужно один раз заново).
+ */
+function carryOldSettings() {
+  try {
+    const now = path.join(app.getPath('userData'), 'settings.json');
+    const old = path.join(app.getPath('appData'), 'Arrestov', 'settings.json');
+    if (fs.existsSync(now) || !fs.existsSync(old)) return;
+    const prev = readJson(old) ?? {};
+    const keep = {};
+    for (const k of ['bounds', 'maximized', 'zoom', 'lastVersion']) if (k in prev) keep[k] = prev[k];
+    fs.mkdirSync(path.dirname(now), { recursive: true });
+    fs.writeFileSync(now, JSON.stringify(keep, null, 2));
+  } catch {
+    /* не критично */
+  }
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
