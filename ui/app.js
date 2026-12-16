@@ -37,10 +37,17 @@ function render(s) {
   body.dataset.mode = s.mode;
   body.dataset.loading = String(!!s.loading);
   body.dataset.platform = s.platform;
+  body.dataset.section = s.section || 'arrestov';
   $('#host').textContent = s.host || '';
   $('[data-nav="back"]').disabled = !s.canBack || s.mode !== 'site';
   $('[data-nav="forward"]').disabled = !s.canForward || s.mode !== 'site';
-  $('[data-nav="home"]').disabled = !s.host;
+  document.querySelectorAll('.tab').forEach((b) => {
+    b.setAttribute('aria-current', b.dataset.section === body.dataset.section ? 'page' : 'false');
+    b.disabled = !s.host;
+  });
+  // Вы в голосовом канале SHADER: точка на вкладке, а на сайте семьи — кнопка «В голосе» (вернуться в SHADER).
+  body.dataset.voice = String(!!s.voiceLive);
+  $('#mic').hidden = !(s.voiceLive && s.section !== 'shader');
   $('#offline-text').textContent = s.error || '';
   $('#change-site').hidden = !s.canChangeSite;
   $('#setup-cancel').hidden = !s.host;
@@ -52,6 +59,8 @@ function render(s) {
 }
 
 document.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => api.nav(b.dataset.nav)));
+document.querySelectorAll('.tab[data-section]').forEach((b) => b.addEventListener('click', () => api.nav(b.dataset.section)));
+$('#mic').addEventListener('click', () => api.nav('voice'));
 $('#menu').addEventListener('click', () => api.menu());
 $('#upd').addEventListener('click', () => {
   if (state.update?.state === 'ready') api.update('install');

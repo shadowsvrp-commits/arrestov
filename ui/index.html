@@ -7,13 +7,29 @@
   <title>Arrestov</title>
   <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body data-section="arrestov">
   <header class="bar">
-    <div class="brand">
-      <img class="logo" src="logo.webp" alt="" width="26" height="26">
-      <span class="word">ARRESTOV</span>
-      <span class="tag">FAMQ</span>
-    </div>
+    <!-- Два раздела одного приложения: сайт семьи и SHADER (серверы, голос, программы). -->
+    <nav class="tabs" aria-label="Разделы">
+      <button type="button" class="tab" data-section="arrestov" title="Arrestov — сайт семьи (Ctrl + 1)">
+        <img class="logo" src="logo.webp" alt="" width="22" height="22">
+        <span class="tab__word tab__word--arrestov">ARRESTOV</span>
+      </button>
+      <button type="button" class="tab" data-section="shader" title="SHADER — серверы, голос и программы (Ctrl + 2)">
+        <svg class="bat" viewBox="-500 0 1000 300" aria-hidden="true">
+          <defs>
+            <linearGradient id="bat-g" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#ffffff"/>
+              <stop offset=".45" stop-color="#c9ccd3"/>
+              <stop offset=".62" stop-color="#7f848d"/>
+              <stop offset="1" stop-color="#dfe1e6"/>
+            </linearGradient>
+          </defs>
+          <path fill="url(#bat-g)" d="M0 92L36 14L60 88L96 98L182 80L318 36L496 4L438 104L432 172L362 116L326 204L262 132L216 220L162 152L104 186L56 200L0 296L-56 200L-104 186L-162 152L-216 220L-262 132L-326 204L-362 116L-432 172L-438 104L-496 4L-318 36L-182 80L-96 98L-60 88L-36 14Z"/>
+        </svg>
+        <span class="tab__word tab__word--shader">SHADER</span>
+      </button>
+    </nav>
     <nav class="nav" aria-label="Навигация">
       <button type="button" data-nav="back" title="Назад (Alt + ←)" aria-label="Назад">
         <svg viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
@@ -24,11 +40,12 @@
       <button type="button" data-nav="reload" title="Обновить (F5)" aria-label="Обновить">
         <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
       </button>
-      <button type="button" data-nav="home" title="На главную" aria-label="На главную">
-        <svg viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-      </button>
     </nav>
     <div class="host" id="host"></div>
+    <button type="button" class="mic" id="mic" hidden title="Микрофон используется: вы в голосовом канале SHADER" aria-label="Вы в голосовом канале SHADER">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+      <span>В голосе</span>
+    </button>
     <button type="button" class="upd" id="upd" hidden>
       <svg class="upd__get" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>
       <svg class="upd__done" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
@@ -44,16 +61,16 @@
   <main class="screen">
     <section class="panel" data-screen="loading" aria-live="polite">
       <div class="pulse">
-        <img class="logo big" src="logo.webp" alt="" width="96" height="96">
+        <img class="logo big only-arrestov" src="logo.webp" alt="" width="96" height="96">
+        <img class="bat3d only-shader" src="bat-3d.webp" alt="" width="220" height="74">
       </div>
       <p class="muted">Подключаемся…</p>
     </section>
 
     <section class="panel" data-screen="setup">
-      <img class="logo hero" src="logo.webp" alt="" width="132" height="132">
+      <img class="logo hero" src="logo.webp" alt="" width="120" height="120">
       <h1>ARRESTOV</h1>
-      <p class="divider" aria-hidden="true"><span></span><svg viewBox="0 0 24 24"><path d="M12 1c.9 6.4 2.6 8.1 11 11-8.4 2.9-10.1 4.6-11 11-.9-6.4-2.6-8.1-11-11 8.4-2.9 10.1-4.6 11-11Z"/></svg><span></span></p>
-      <p class="famq">FAMQ</p>
+      <p class="pair" aria-hidden="true"><span></span>и<b>SHADER</b><span></span></p>
       <p class="slogan">Много шумишь? <b>Долго сидишь.</b></p>
       <form id="setup" class="form" novalidate>
         <label for="site">Адрес сайта семьи</label>
