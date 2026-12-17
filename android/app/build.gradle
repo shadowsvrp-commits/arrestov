@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Версию и ключ подписи даёт сборка в GitHub Actions (.github/workflows/android.yml).
+def env = System.getenv()
+def code = (env.SHADER_VERSION_CODE ?: '1') as int
+def name = env.SHADER_VERSION_NAME ?: '1.0.0'
+
+android {
+    namespace 'app.shader.mobile'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'app.shader.mobile'
+        minSdk 24
+        targetSdk 35
+        versionCode code
+        versionName name
+    }
+
+    signingConfigs {
+        release {
+            if (env.SHADER_KEYSTORE) {
+                storeFile file(env.SHADER_KEYSTORE)
+                storePassword env.SHADER_STORE_PASS
+                keyAlias env.SHADER_KEY_ALIAS
+                keyPassword env.SHADER_KEY_PASS
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Без постоянного ключа (его ещё нет) — тестовая подпись: такую версию поверх не обновить, только переустановить.
+            signingConfig env.SHADER_KEYSTORE ? signingConfigs.release : (env.SHADER_TEST_SIGN == '1' ? signingConfigs.debug : null)
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}

@@ -41,3 +41,16 @@ Electron: страницы открываются в отдельном окне
 - на Linux и macOS (без Wine): `npm install && npm run dist:win-linux`.
 
 Шрифты Unbounded и Manrope — SIL Open Font License (`ui/fonts/OFL-*.txt`).
+
+## SHADER для Android
+
+Папка `android/` — приложение для Android (файл `SHADER.apk`): окно с сайтом SHADER, без сторонних библиотек.
+Собирается в GitHub Actions (`.github/workflows/android.yml`) при изменениях в `android/` и вручную
+(Actions → «Сборка SHADER для Android» → Run workflow). Сборка выкладывается в пре-релиз с постоянным тегом `android`,
+поэтому ссылка не меняется, а обновления SHADER для Windows это не задевает:
+https://github.com/shadowsvrp-commits/arrestov/releases/download/android/SHADER.apk
+
+- Минимум Android 7. Микрофон — для голосовых каналов, файлы, скачивание, «Назад», экран «Нет связи».
+- Рядом с APK лежит `version.json` — по нему приложение само предлагает новую версию.
+- Ключ подписи хранится на сайте SHADER и выдаётся только этой сборке из `main` по OIDC-токену GitHub
+  (паролей в репозитории нет). Пока ключа нет, подпись тестовая — такую версию можно только переустановить.
