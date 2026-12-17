@@ -3,9 +3,11 @@
 // Лаунчер только скачивает их установщик, проверяет SHA-256, ставит тихо, запускает EXE отдельным процессом
 // и отпускает его. Удаление SHADER игру не трогает, удаление игры сохранения не трогает.
 //
-// Договор с игрой — shader-manifest.json в каждом её релизе на GitHub (см. phantom-cards/docs/ARCHITECTURE.md).
-// Что ставить, откуда и как называется EXE — задано здесь, в каталоге; из манифеста берутся только версия,
-// установщик (имя, размер, SHA-256), список файлов и «что нового».
+// Договор с игрой — shader-manifest.json (см. phantom-cards/docs/ARCHITECTURE.md). Выпуски игр лежат на сайте SHADER
+// в закрытом хранилище: каталог, манифест и временные ссылки на части установщика сайт отдаёт по аккаунту SHADER,
+// с которым вошли в лаунчер (закрытый тест — только тем, у кого есть доступ; права проверяет сайт).
+// Что ставить и как называется EXE — задано здесь, в каталоге; из манифеста берутся только версия,
+// установщик (имя, размер, SHA-256, части), список файлов и «что нового».
 
 const crypto = require('node:crypto');
 // В Electron обычный fs показывает .asar как папку; игре нужны настоящие байты файла (app.asar игры тоже проверяется).
@@ -18,17 +20,15 @@ const fs = (() => {
 })();
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { once } = require('node:events');
 
 const CATALOG = Object.freeze([
   Object.freeze({
     id: 'phantom-cards',
-    // Пока у игры нет названия, в магазине она — «Скоро»: без установки и без обращений к релизам.
+    // Для всех — «Скоро». Аккаунтам с доступом (закрытый тест) сайт открывает название и установку.
     soon: true,
     name: 'СКОРО',
     tagline: 'Новая игра SHADER',
     about: '',
-    repo: 'shadowsvrp-commits/phantom-cards',
     exe: 'PhantomCards.exe',
     // Так их называет установщик игры (NSIS берёт имя файла программы); сборка игры сверяет это при каждом выпуске.
     uninstaller: 'Uninstall PhantomCards.exe',
@@ -43,6 +43,9 @@ const INSTALLER_RE = /^[A-Za-z0-9._-]{1,80}\.exe$/;
 const MAX_INSTALLER = 2 * 1024 ** 3;
 const MAX_MANIFEST = 2 * 1024 * 1024;
 const MAX_FILES = 20000;
+const MAX_PART = 64 * 1024 * 1024;
+const MAX_PARTS = 64;
+const SECRET_RE = /^[A-Za-z0-9_-]{43}$/;
 
 /** Сравнение версий x.y.z: <0, 0, >0. */
 function cmpVersion(a, b) {
@@ -84,6 +87,26 @@ function checkManifest(raw, game, { needFiles = false } = {}) {
   };
 }
 
+/** Части установщика от сайта: размеры складываются в установщик, ссылки — только https (в автотестах — 127.0.0.1). */
+function checkParts(raw, total) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_PARTS) throw new Error('Сайт прислал неверный список частей');
+  let sum = 0;
+  const parts = raw.map((p) => {
+    if (!p || !isInt(p.size, 1, MAX_PART) || typeof p.sha256 !== 'string' || !SHA.test(p.sha256) || typeof p.url !== 'string') throw new Error('Сайт прислал неверную часть установщика');
+    let u;
+    try {
+      u = new URL(p.url);
+    } catch {
+      throw new Error('Неверная ссылка на часть установщика');
+    }
+    if (!(u.protocol === 'https:' || (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')))) throw new Error('Неверная ссылка на часть установщика');
+    sum += p.size;
+    return { size: p.size, sha256: p.sha256, url: u.toString() };
+  });
+  if (sum !== total) throw new Error('Части не складываются в установщик');
+  return parts;
+}
+
 /** Путь файла из манифеста внутри папки игры. Абсолютные пути и выход из папки — null. */
 function safeJoin(dir, rel) {
   if (typeof rel !== 'string' || !rel || rel.includes('\0') || rel.includes('\\') || rel.startsWith('/') || /^[a-zA-Z]:/.test(rel)) return null;
@@ -105,7 +128,7 @@ async function sha256File(file, onBytes) {
 /** Окружение для игры: без переменных Electron лаунчера, чтобы игра запустилась как обычная программа. */
 function cleanEnv() {
   const env = {};
-  for (const [k, v] of Object.entries(process.env)) if (!/^(ELECTRON_|NODE_OPTIONS$|CHROME_)/.test(k)) env[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (!/^(ELECTRON_|NODE_OPTIONS$|CHROME_|SHADER_LINK$)/.test(k)) env[k] = v;
   return env;
 }
 
@@ -129,10 +152,13 @@ function defaultRun(file, args, { timeoutMs = 600_000, wine = false } = {}) {
   });
 }
 
-/** Запустить игру отдельным процессом и отпустить: SHADER можно закрыть, игра останется. */
-function defaultLaunch(file, { wine = false } = {}) {
+/**
+ * Запустить игру отдельным процессом и отпустить: SHADER можно закрыть, игра останется.
+ * Вход в игру (одноразовый секрет) передаётся в окружении, а не в командной строке: её видят другие программы.
+ */
+function defaultLaunch(file, { wine = false, env = {} } = {}) {
   const [cmd, argv] = wine ? ['wine', [file]] : [file, []];
-  const child = spawn(cmd, argv, { cwd: path.dirname(file), env: cleanEnv(), detached: true, stdio: 'ignore', windowsHide: false });
+  const child = spawn(cmd, argv, { cwd: path.dirname(file), env: { ...cleanEnv(), ...env }, detached: true, stdio: 'ignore', windowsHide: false });
   child.unref();
   return child.pid;
 }
@@ -161,15 +187,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
  * @param {{
  *   appData: string, localAppData: string, temp: string,
+ *   site: string | (() => string),
+ *   siteFetch: (url: string, init?: object) => Promise<Response>,
  *   fetch: (url: string, init?: object) => Promise<Response>,
- *   base?: (game: object) => string,
  *   run?: typeof defaultRun, launch?: typeof defaultLaunch, isRunning?: typeof defaultIsRunning,
  *   wine?: boolean, onChange?: (state: object[]) => void, catalog?: readonly object[],
  * }} o
  */
 function createStore(o) {
   const catalog = o.catalog ?? CATALOG;
-  const base = o.base ?? ((g) => `https://github.com/${g.repo}/releases`);
+  // Адрес сайта можно сменить в настройках лаунчера — читаем его при каждом запросе.
+  const siteUrl = () => String((typeof o.site === 'function' ? o.site() : o.site) ?? '').replace(/\/+$/, '');
+  // Запросы к сайту — с аккаунтом SHADER (куки лаунчера); части установщика — по временным ссылкам, без куки.
+  const siteFetch = o.siteFetch ?? o.fetch;
   const run = o.run ?? defaultRun;
   const launch = o.launch ?? defaultLaunch;
   const isRunning = o.isRunning ?? defaultIsRunning;
@@ -180,9 +210,16 @@ function createStore(o) {
   /** Состояние для окна: фаза операции, прогресс, установленная и последняя версии, итог проверки файлов. */
   const st = new Map(catalog.map((g) => [g.id, { phase: 'idle', percent: 0, error: '', installed: null, latest: null, offline: false, check: null, launchedAt: 0 }]));
   const aborts = new Map();
+  /** Что сайт открыл этому аккаунту: id → { name, tagline, about }. Нет записи — игра «Скоро». */
+  const open = new Map();
+  let account = { signedIn: false, nick: '' };
+  const view = (g) => {
+    const a = open.get(g.id);
+    return a ? { ...g, soon: false, name: a.name, tagline: a.tagline, about: a.about, badge: 'Закрытый тест' } : { ...g, badge: '' };
+  };
 
   const publicState = () =>
-    catalog.map((g) => {
+    catalog.map(view).map((g) => {
       const s = st.get(g.id);
       const latest = s.latest && { version: s.latest.version, size: s.latest.installer.size, notes: s.latest.notes, releasedAt: s.latest.releasedAt };
       return {
@@ -191,6 +228,7 @@ function createStore(o) {
         name: g.name,
         tagline: g.tagline,
         about: g.about,
+        badge: g.badge,
         phase: s.phase,
         percent: s.percent,
         error: s.error,
@@ -218,19 +256,67 @@ function createStore(o) {
   const gameOf = (id) => {
     const g = catalog.find((x) => x.id === id);
     if (!g) throw new Error('Такой игры нет в каталоге');
-    if (g.soon) throw new Error('Игра ещё не вышла');
-    return g;
+    const v = view(g);
+    if (v.soon) throw new Error('Игра ещё не вышла');
+    return v;
   };
 
-  async function getJson(url, signal) {
-    const res = await o.fetch(url, { signal, cache: 'no-store' });
-    if (!res.ok) throw new Error(res.status === 404 ? 'Релиз игры ещё не опубликован' : `Сервер ответил ${res.status}`);
+  /** Запрос к сайту SHADER от имени аккаунта лаунчера. Ошибка несёт status (0 — нет связи). */
+  async function siteJson(pathname, init = {}) {
+    const site = siteUrl();
+    if (!/^https?:\/\//.test(site)) throw Object.assign(new Error('Сайт SHADER не задан'), { status: 0 });
+    let res;
+    try {
+      res = await siteFetch(site + pathname, { cache: 'no-store', credentials: 'include', redirect: 'error', ...init, headers: { accept: 'application/json', ...(init.headers ?? {}) } });
+    } catch (e) {
+      if (init.signal?.aborted) throw e;
+      throw Object.assign(new Error('Нет связи с SHADER'), { status: 0 });
+    }
     const text = await res.text();
-    if (text.length > MAX_MANIFEST) throw new Error('Манифест слишком большой');
-    return JSON.parse(text);
+    if (text.length > MAX_MANIFEST + 200_000) throw Object.assign(new Error('Слишком большой ответ сайта'), { status: res.status });
+    let j = null;
+    try {
+      j = JSON.parse(text);
+    } catch {
+      /* не JSON */
+    }
+    if (!res.ok || !j || j.ok !== true) {
+      const msg =
+        res.status === 401 ? 'Войдите в SHADER, чтобы скачать игру'
+        : res.status === 403 ? (typeof j?.error === 'string' ? j.error.slice(0, 200) : 'Нет доступа к игре')
+        : res.status === 404 ? (typeof j?.error === 'string' ? j.error.slice(0, 200) : 'Выпуск игры ещё не опубликован')
+        : res.status === 429 ? 'Слишком много запросов — подождите немного'
+        : `Сайт SHADER ответил ${res.status}`;
+      throw Object.assign(new Error(msg), { status: res.status || 500 });
+    }
+    return j;
   }
-  const fetchLatest = async (g) => checkManifest(await getJson(`${base(g)}/latest/download/shader-manifest.json`), g);
-  const fetchVersion = async (g, v) => checkManifest(await getJson(`${base(g)}/download/v${v}/shader-manifest.json`), g, { needFiles: true });
+
+  /** Обновить каталог: какие игры открыты этому аккаунту. Без связи — остаётся как было. */
+  async function sync() {
+    const j = await siteJson('/api/games');
+    account = { signedIn: j.signedIn === true, nick: typeof j.nick === 'string' ? j.nick.slice(0, 32) : '' };
+    const games = Array.isArray(j.games) ? j.games : [];
+    for (const g of catalog) {
+      const a = games.find((x) => x && x.id === g.id);
+      const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+      if (a && a.access === 'test' && str(a.name, 60)) open.set(g.id, { name: str(a.name, 60), tagline: str(a.tagline, 120), about: str(a.about, 600) });
+      else open.delete(g.id);
+    }
+    emit();
+    return account;
+  }
+
+  /** Выпуск с сайта: манифест и части. v — конкретная версия (со списком файлов для проверки). */
+  async function fetchRelease(g, v, { files = false, signal } = {}) {
+    const q = [v ? `v=${encodeURIComponent(v)}` : '', files ? 'files=1' : ''].filter(Boolean).join('&');
+    const j = await siteJson(`/api/games/${g.id}/release${q ? `?${q}` : ''}`, { signal });
+    const m = checkManifest(j.manifest, g, { needFiles: files });
+    if (v && m.version !== v) throw new Error('Сайт прислал другую версию');
+    return { ...m, parts: checkParts(j.parts, m.installer.size) };
+  }
+  const fetchLatest = (g) => fetchRelease(g);
+  const fetchVersion = (g, v) => fetchRelease(g, v, { files: true });
 
   // ── Где стоит игра ──
   const defaultExe = (g) => path.join(o.localAppData, 'Programs', g.installDirName, g.exe);
@@ -287,6 +373,39 @@ function createStore(o) {
     }
   }
 
+  /** Одна часть установщика — в файл с её места, с проверкой размера и SHA-256 части. */
+  async function fetchPart(url, p, at, fd, signal, onBytes) {
+    let res;
+    try {
+      res = await o.fetch(url, { signal, cache: 'no-store', redirect: 'follow' });
+    } catch (e) {
+      if (signal.aborted) throw e;
+      throw Object.assign(new Error('Обрыв связи при скачивании'), { retry: true });
+    }
+    if (!res.ok || !res.body) throw Object.assign(new Error(`Не удалось скачать установщик (${res.status})`), { retry: true });
+    const hash = crypto.createHash('sha256');
+    let got = 0;
+    const reader = res.body.getReader();
+    for (;;) {
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch (e) {
+        if (signal.aborted) throw e;
+        throw Object.assign(new Error('Обрыв связи при скачивании'), { retry: true });
+      }
+      if (chunk.done) break;
+      const value = chunk.value;
+      if (got + value.length > p.size) throw new Error('Файл больше, чем указано в манифесте');
+      hash.update(value);
+      await new Promise((ok, bad) => fs.write(fd, value, 0, value.length, at + got, (e) => (e ? bad(e) : ok())));
+      got += value.length;
+      onBytes(got);
+    }
+    if (got !== p.size) throw Object.assign(new Error('Установщик скачался не полностью'), { retry: true });
+    if (hash.digest('hex') !== p.sha256) throw new Error('Установщик повреждён: контрольная сумма не совпала');
+  }
+
   async function download(g, m) {
     fs.mkdirSync(tempDir, { recursive: true });
     const target = path.join(tempDir, `${g.id}-${m.version}-${m.installer.file}`);
@@ -295,36 +414,45 @@ function createStore(o) {
     const part = `${target}.part`;
     const ctl = new AbortController();
     aborts.set(g.id, ctl);
-    const res = await o.fetch(`${base(g)}/download/v${m.version}/${m.installer.file}`, { signal: ctl.signal });
-    if (!res.ok || !res.body) throw new Error(`Не удалось скачать установщик (${res.status})`);
-    const hash = crypto.createHash('sha256');
-    const out = fs.createWriteStream(part);
-    let got = 0;
+    const total = m.installer.size;
     let shown = -1;
+    let urls = m.parts.map((p) => p.url);
+    const fd = fs.openSync(part, 'w');
     try {
-      const reader = res.body.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        got += value.length;
-        if (got > m.installer.size) throw new Error('Файл больше, чем указано в манифесте');
-        hash.update(value);
-        if (!out.write(value)) await once(out, 'drain');
-        const pct = Math.floor((got / m.installer.size) * 100);
-        if (pct !== shown) patch(g.id, { percent: (shown = pct) });
+      let at = 0;
+      for (let i = 0; i < m.parts.length; i++) {
+        const p = m.parts[i];
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await fetchPart(urls[i], p, at, fd, ctl.signal, (got) => {
+              const pct = Math.floor(((at + got) / total) * 100);
+              if (pct !== shown) patch(g.id, { percent: (shown = pct) });
+            });
+            break;
+          } catch (e) {
+            if (ctl.signal.aborted || !e.retry || attempt >= 3) throw e;
+            await sleep(1500 * attempt);
+            // Ссылки временные (на час): на повторе берём свежие.
+            urls = (await fetchRelease(g, m.version, { signal: ctl.signal }).catch(() => null))?.parts.map((x) => x.url) ?? urls;
+          }
+        }
+        at += p.size;
       }
-      out.end();
-      await once(out, 'finish');
+      fs.closeSync(fd);
     } catch (e) {
-      out.destroy();
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* уже закрыт */
+      }
       fs.rmSync(part, { force: true });
       throw e;
     }
-    if (got !== m.installer.size) {
+    if (fs.statSync(part).size !== total) {
       fs.rmSync(part, { force: true });
       throw new Error('Установщик скачался не полностью');
     }
-    if (hash.digest('hex') !== m.installer.sha256) {
+    if ((await sha256File(part)) !== m.installer.sha256) {
       fs.rmSync(part, { force: true });
       throw new Error('Установщик повреждён: контрольная сумма не совпала');
     }
@@ -408,21 +536,44 @@ function createStore(o) {
     });
   }
 
-  /** Запустить игру и отпустить. SHADER в игру не вмешивается. */
+  /**
+   * Запустить игру и отпустить. Аккаунт игры — тот же, что в SHADER: сайт выдаёт одноразовый секрет входа,
+   * игра при запуске меняет его на свой ключ. Без связи игра входит сохранённым ключом.
+   */
   async function play(id) {
     const g = gameOf(id);
     const inst = detect(g);
     if (!inst) throw new Error('Игра не установлена');
-    launch(inst.exe, { wine });
+    let secret = '';
+    try {
+      const j = await siteJson(`/api/games/${g.id}/launch`, { method: 'POST' });
+      if (typeof j.secret === 'string' && SECRET_RE.test(j.secret)) secret = j.secret;
+    } catch (e) {
+      if (e.status === 401 || e.status === 403) throw e; // вышли из SHADER или доступ закрыли
+    }
+    launch(inst.exe, { wine, env: secret ? { SHADER_LINK: secret } : {} });
     patch(id, { launchedAt: Date.now(), installed: inst });
-    return { ok: true };
+    return { ok: true, linked: !!secret };
   }
 
   function cancel(id) {
     aborts.get(id)?.abort();
   }
 
-  return { state: publicState, refresh, install, verify, uninstall, play, cancel, detect: (id) => detect(gameOf(id)), catalog };
+  return {
+    state: publicState,
+    sync,
+    account: () => account,
+    isOpen: (id) => open.has(id),
+    refresh,
+    install,
+    verify,
+    uninstall,
+    play,
+    cancel,
+    detect: (id) => detect(gameOf(id)),
+    catalog,
+  };
 }
 
-module.exports = { CATALOG, createStore, checkManifest, safeJoin, cmpVersion };
+module.exports = { CATALOG, createStore, checkManifest, checkParts, safeJoin, cmpVersion };

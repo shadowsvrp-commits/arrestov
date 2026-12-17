@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { CATALOG, createStore } = require('./store.cjs');
+const { createStore } = require('./store.cjs');
 
 const BAR = 40; // высота верхней панели
 const BG = '#060607';
@@ -601,24 +601,23 @@ function markVersion() {
 let store = null;
 let storeCheckedAt = 0;
 const isStoreLink = (url) => /^shader:\/\/games(?:\/[a-z0-9-]*)?$/i.test(String(url));
-// Для автотестов без сборки: свой сервер релизов (только 127.0.0.1) и своя «папка Windows».
-const DEV_STORE_URL = app.isPackaged ? null : /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.SHADER_STORE_URL || '') ? process.env.SHADER_STORE_URL : null;
+// Для автотестов без сборки: своя «папка Windows» (игры — скрипты Node).
 const DEV_STORE_ROOT = app.isPackaged ? null : process.env.SHADER_STORE_ROOT || null;
-// …и проверка полного цикла на игре, которая в каталоге пока «Скоро».
-const DEV_RELEASED = !app.isPackaged && process.env.SHADER_STORE_RELEASED === '1';
 const storeSupported = () => process.platform === 'win32' || !!DEV_STORE_ROOT;
 
 function setupStore() {
   const local = DEV_STORE_ROOT ? path.join(DEV_STORE_ROOT, 'Local') : process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   store = createStore({
-    ...(DEV_RELEASED ? { catalog: CATALOG.map((g) => ({ ...g, soon: false, name: 'PHANTOM CARDS', tagline: 'Проверка магазина' })) } : {}),
     appData: DEV_STORE_ROOT ? path.join(DEV_STORE_ROOT, 'Roaming') : app.getPath('appData'),
     localAppData: local,
     temp: DEV_STORE_ROOT ? path.join(DEV_STORE_ROOT, 'Temp') : app.getPath('temp'),
+    // Каталог и выпуски игр — с сайта SHADER, от имени аккаунта, с которым вошли в лаунчер (куки его сессии).
+    site: () => siteOrigin() ?? '',
+    siteFetch: (url, init) => session.fromPartition(PARTITION).fetch(url, init),
+    // Части установщика — по временным ссылкам хранилища, без куки.
     fetch: (url, init) => net.fetch(url, init),
-    ...(DEV_STORE_URL ? { base: (g) => `${DEV_STORE_URL}/${g.id}` } : {}),
     // В автотестах «EXE» — скрипты Node.
-    ...(DEV_STORE_ROOT ? { run: devRun, launch: (file) => void devRun(file, []) } : {}),
+    ...(DEV_STORE_ROOT ? { run: devRun, launch: (file, o) => void devRun(file, [], o?.env) } : {}),
     onChange: (games) => {
       if (win && !win.isDestroyed()) win.webContents.send('store', { games, supported: storeSupported() });
       sendState();
@@ -626,24 +625,32 @@ function setupStore() {
   });
   // Раз в пару часов смотрим, не вышли ли обновления игр (точка на кнопке «Игры»).
   if (storeSupported()) {
-    setTimeout(refreshGames, 8000);
-    setInterval(refreshGames, UPDATE_EVERY);
+    setTimeout(() => void refreshGames(true), 8000);
+    setInterval(() => void refreshGames(true), UPDATE_EVERY);
   }
 }
 
-function devRun(file, args) {
+function devRun(file, args, env = {}) {
   return new Promise((resolve) => {
     const { spawn } = require('node:child_process');
-    const c = spawn(process.execPath, [file, ...args], { stdio: 'ignore', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ELECTRON_NO_ASAR: '1' } });
+    const c = spawn(process.execPath, [file, ...args], { stdio: 'ignore', env: { ...process.env, ...env, ELECTRON_RUN_AS_NODE: '1', ELECTRON_NO_ASAR: '1' } });
     c.once('error', () => resolve(-1));
     c.once('exit', (code) => resolve(code ?? -1));
   });
 }
 
-function refreshGames() {
-  if (!store || !storeSupported()) return;
-  storeCheckedAt = Date.now();
-  for (const g of store.catalog) if (!g.soon) void store.refresh(g.id).catch(() => {});
+/**
+ * Каталог с сайта (что открыто этому аккаунту — вошли, вышли, дали доступ), затем версии открытых игр:
+ * только что открытых — сразу, остальных — не чаще раза в 30 с.
+ */
+async function refreshGames(force = false) {
+  if (!store) return;
+  const before = new Set(store.catalog.filter((g) => store.isOpen(g.id)).map((g) => g.id));
+  await store.sync().catch(() => {});
+  if (!storeSupported()) return;
+  const stale = force || Date.now() - storeCheckedAt > 30_000;
+  if (stale) storeCheckedAt = Date.now();
+  for (const g of store.catalog) if (store.isOpen(g.id) && (stale || !before.has(g.id))) void store.refresh(g.id).catch(() => {});
 }
 
 function openStore() {
@@ -652,7 +659,7 @@ function openStore() {
   setupOpen = false;
   win.setTitle(`Игры — ${NAME}`);
   refresh();
-  if (Date.now() - storeCheckedAt > 30_000) refreshGames();
+  void refreshGames();
 }
 
 function closeStore() {
@@ -697,7 +704,7 @@ ipcMain.handle('store:act', async (e, id, action) => {
   if (!fromUi(e) || !store) return { ok: false, error: 'Нет доступа' };
   const game = store.catalog.find((g) => g.id === id);
   if (!game) return { ok: false, error: 'Такой игры нет' };
-  if (game.soon) return { ok: false, error: 'Игра скоро выйдет' };
+  if (!store.isOpen(id)) return { ok: false, error: 'Игра скоро выйдет' };
   if (!storeSupported()) return { ok: false, error: 'Игры ставятся в SHADER для Windows' };
   try {
     if (action === 'refresh') return { ok: true, game: await store.refresh(id) };
@@ -714,7 +721,7 @@ ipcMain.handle('store:act', async (e, id, action) => {
       return { ok: !!dir };
     }
     if (action === 'uninstall') {
-      const g = store.catalog.find((x) => x.id === id);
+      const g = { ...store.catalog.find((x) => x.id === id), name: store.state().find((x) => x.id === id)?.name };
       const { response } = await dialog.showMessageBox(win, {
         type: 'question',
         buttons: ['Удалить', 'Отмена'],
@@ -770,6 +777,7 @@ ipcMain.on('ui:menu', (e) => {
         if (response !== 0) return;
         await session.fromPartition(PARTITION).clearStorageData();
         for (const s of SECTIONS) if (views[s]) loadIn(s);
+        void refreshGames(); // игры закрытого теста снова «Скоро»
       },
     },
     {

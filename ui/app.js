@@ -107,7 +107,7 @@ function button(label, cls, onClick, disabled = false) {
 async function act(id, action) {
   const r = await api.storeAct(id, action);
   if (r?.ok && action === 'play') {
-    flash[id] = 'Игра запущена отдельно — SHADER можно закрыть.';
+    flash[id] = r.linked ? 'Игра запущена с вашим аккаунтом SHADER — лаунчер можно закрыть.' : 'Игра запущена отдельно — SHADER можно закрыть.';
     setTimeout(() => {
       delete flash[id];
       renderStore();
@@ -127,6 +127,7 @@ function cover(g) {
     c.append(img);
   });
   c.append(el('span', 'game__name', g.name));
+  if (g.badge) c.append(el('span', 'game__badge', g.badge));
   return c;
 }
 
@@ -174,6 +175,7 @@ function gameCard(g) {
   } else if (!g.installed) {
     actions.append(button(g.latest ? `Скачать и установить · ${mb(g.latest.size)}` : 'Скачать и установить', '', () => act(g.id, 'install'), !g.latest));
   } else {
+    // «Играть» входит в игру тем же аккаунтом SHADER — без кодов и паролей.
     actions.append(button('Играть', '', () => act(g.id, 'play')));
     if (g.hasUpdate) actions.append(button(`Обновить до ${g.latest.version}`, 'btn--accent', () => act(g.id, 'install')));
     actions.append(button('Проверить файлы', 'btn--ghost', () => act(g.id, 'verify')));
@@ -193,7 +195,7 @@ function gameCard(g) {
     d.append(el('summary', '', `Что нового в ${g.latest.version}`), el('p', '', g.latest.notes));
     body.append(d);
   }
-  if (g.offline && !g.latest && !g.error) body.append(el('p', 'muted', 'Нет связи с сервером релизов — попробуйте позже.'));
+  if (g.offline && !g.latest && !g.error) body.append(el('p', 'muted', 'Нет связи с SHADER — попробуйте позже.'));
   return card;
 }
 
