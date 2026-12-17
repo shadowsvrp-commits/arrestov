@@ -30,8 +30,9 @@ const CATALOG = Object.freeze([
     about: '',
     repo: 'shadowsvrp-commits/phantom-cards',
     exe: 'PhantomCards.exe',
-    uninstaller: 'Uninstall PHANTOM CARDS.exe',
-    installDirName: 'PHANTOM CARDS',
+    // Так их называет установщик игры (NSIS берёт имя файла программы); сборка игры сверяет это при каждом выпуске.
+    uninstaller: 'Uninstall PhantomCards.exe',
+    installDirName: 'PhantomCards',
     dataDirName: 'PhantomCards',
   }),
 ]);
