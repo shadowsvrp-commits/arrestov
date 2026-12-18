@@ -24,7 +24,7 @@ const { spawn } = require('node:child_process');
 const CATALOG = Object.freeze([
   Object.freeze({
     id: 'phantom-cards',
-    // Для всех — «Скоро». Аккаунтам с доступом (закрытый тест) сайт открывает название и установку.
+    // Пока сайт не ответил — «Скоро». Аккаунтам с доступом сайт открывает название и установку.
     soon: true,
     name: 'СКОРО',
     tagline: 'Новая игра SHADER',
@@ -210,12 +210,13 @@ function createStore(o) {
   /** Состояние для окна: фаза операции, прогресс, установленная и последняя версии, итог проверки файлов. */
   const st = new Map(catalog.map((g) => [g.id, { phase: 'idle', percent: 0, error: '', installed: null, latest: null, offline: false, check: null, launchedAt: 0 }]));
   const aborts = new Map();
-  /** Что сайт открыл этому аккаунту: id → { name, tagline, about }. Нет записи — игра «Скоро». */
+  /** Что сайт открыл этому аккаунту: id → { name, tagline, about, stage }. Нет записи — игра «Скоро». */
   const open = new Map();
   let account = { signedIn: false, nick: '' };
   const view = (g) => {
     const a = open.get(g.id);
-    return a ? { ...g, soon: false, name: a.name, tagline: a.tagline, about: a.about, badge: 'Закрытый тест' } : { ...g, badge: '' };
+    // Значок «Закрытый тест» — только если сайт так и говорит (stage: 'test'); открытой игре значок не нужен.
+    return a ? { ...g, soon: false, name: a.name, tagline: a.tagline, about: a.about, badge: a.stage === 'open' ? '' : 'Закрытый тест' } : { ...g, badge: '' };
   };
 
   const publicState = () =>
@@ -300,7 +301,8 @@ function createStore(o) {
     for (const g of catalog) {
       const a = games.find((x) => x && x.id === g.id);
       const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
-      if (a && a.access === 'test' && str(a.name, 60)) open.set(g.id, { name: str(a.name, 60), tagline: str(a.tagline, 120), about: str(a.about, 600) });
+      // access 'test' — «этому аккаунту можно ставить и играть» (слово осталось с закрытого теста).
+      if (a && a.access === 'test' && str(a.name, 60)) open.set(g.id, { name: str(a.name, 60), tagline: str(a.tagline, 120), about: str(a.about, 600), stage: a.stage === 'open' ? 'open' : 'test' });
       else open.delete(g.id);
     }
     emit();

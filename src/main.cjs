@@ -777,7 +777,7 @@ ipcMain.on('ui:menu', (e) => {
         if (response !== 0) return;
         await session.fromPartition(PARTITION).clearStorageData();
         for (const s of SECTIONS) if (views[s]) loadIn(s);
-        void refreshGames(); // игры закрытого теста снова «Скоро»
+        void refreshGames(); // без входа игры снова «Скоро»
       },
     },
     {
